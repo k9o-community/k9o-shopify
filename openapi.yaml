@@ -1,0 +1,127 @@
+openapi: "3.1.0"
+info:
+  title: Shopify Runtime API
+  description: |
+    Runtime API of the Shopify extension. It serves two paths: `POST /shopify`, which receives Shopify webhooks that the platform has already verified and stores them as rows in the project's tables, and `GET /sync/status`, which returns one shop's connection and sync state from those tables. The extension makes no Shopify call: it does not connect a shop, back-fill history or send anything to Shopify.
+
+    Requests run in the authenticated project context; the gateway forwards the caller's credentials.
+  version: "1.0.3"
+  contact:
+    name: Kilimanjaro
+    url: https://kilimanjaro.dev
+
+servers:
+  - url: "{baseUrl}/@{projectSlug}/extensions/shopify/v1"
+    description: Shopify runtime API (project-scoped, v2.5.68 URL grammar)
+    variables:
+      baseUrl:
+        default: "https://{orgSlug}.api.k9o.io"
+        description: Org-scoped API base per subdomain routing mode
+      projectSlug:
+        default: "my-project"
+        description: Project slug (kebab-case; `[a-z][a-z0-9-]{1,62}`)
+
+tags:
+  - name: webhook
+    description: Webhook receiver (signature verified by the platform before the function runs)
+  - name: sync
+    description: Sync state inspection
+
+paths:
+
+  /shopify:
+    post:
+      operationId: webhook_receive
+      x-k9o-method: "webhooks.receive"
+      summary: Inbound Shopify webhook receiver
+      description: |
+        Shopify posts here. The platform verifies `X-Shopify-Hmac-Sha256` (base64 HMAC-SHA256 of the raw body, keyed with the
+        per-install secret the operator enters in the Console) before the function runs; a delivery that fails
+        verification never reaches it. Any normal return acknowledges; a failure is retried, and a redelivery is a no-op.
+      tags: [webhook]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Delivery acknowledged
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /sync/status:
+    get:
+      operationId: sync_status_get
+      x-k9o-method: "sync.status"
+      summary: Get the connection and sync state of one connected Shopify shop
+      description: Reads the project's own tables; makes no Shopify call. Never returns tokens, scopes, webhook ids or row contents.
+      tags: [sync]
+      parameters:
+        - name: shopDomain
+          in: query
+          required: true
+          description: The connected shop, as the Console passes it in the page route.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Connection and sync state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncStatus" }
+        "400":
+          description: shopDomain missing
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+        "404":
+          description: No such Shopify shop connected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+components:
+  schemas:
+
+    K9oErrorEnvelope:
+      type: object
+      description: |
+        Error body: a code and a message, with an optional correlation id and details.
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        correlationId: { type: string }
+        details:
+          type: object
+          additionalProperties: true
+
+    SyncStatus:
+      type: object
+      description: |
+        Connection and sync state of one shop, built from an allowlist of fields.
+        Times are epoch seconds.
+      required: [shop, install_status, order_count, product_count, customer_count, inventory_item_count, per_event_type]
+      properties:
+        shop: { type: string }
+        install_status: { type: string, enum: [active, revoked] }
+        installed_at: { type: integer, format: int64 }
+        last_event_at: { type: integer, format: int64 }
+        order_count: { type: integer }
+        product_count: { type: integer }
+        customer_count: { type: integer }
+        inventory_item_count: { type: integer }
+        per_event_type:
+          type: array
+          items:
+            type: object
+            required: [event_type, events_received]
+            properties:
+              event_type: { type: string }
+              events_received: { type: integer }
+              last_event_at: { type: integer, format: int64 }
